@@ -5,6 +5,7 @@ import 'package:gb_hos_cust/services/api_service.dart';
 import 'package:gb_hos_cust/services/localization_service.dart';
 import 'package:gb_hos_cust/services/notification_service.dart';
 import 'package:gb_hos_cust/services/storage_service.dart';
+import 'package:gb_hos_cust/services/video_cache_service.dart';
 import 'package:gb_hos_cust/screens/home_screen.dart';
 import 'package:gb_hos_cust/components/video_ad_player.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -25,7 +26,12 @@ class _AdsScreenState extends State<AdsScreen> with WidgetsBindingObserver {
   final PageController _pageController = PageController();
   StreamSubscription<Map<String, dynamic>>? _checkInSubscription;
   StreamSubscription<void>? _checkOutSubscription;
+  StreamSubscription<void>? _adsUpdateSubscription;
   final _localizationService = LocalizationService();
+  final _videoCacheService = VideoCacheService();
+
+  // Map of video URL to local cached path
+  final Map<String, String> _videoCachePaths = {};
 
   @override
   void initState() {
@@ -35,6 +41,7 @@ class _AdsScreenState extends State<AdsScreen> with WidgetsBindingObserver {
     _fetchAds();
     _listenForCheckIn();
     _listenForCheckOut();
+    _listenForAdsUpdate();
     _loadLocalization();
   }
 
@@ -53,6 +60,7 @@ class _AdsScreenState extends State<AdsScreen> with WidgetsBindingObserver {
     _pageController.dispose();
     _checkInSubscription?.cancel();
     _checkOutSubscription?.cancel();
+    _adsUpdateSubscription?.cancel();
     super.dispose();
   }
 
@@ -118,12 +126,39 @@ class _AdsScreenState extends State<AdsScreen> with WidgetsBindingObserver {
     });
   }
 
+  void _listenForAdsUpdate() {
+    _adsUpdateSubscription = NotificationService().onAdsUpdate.listen((_) {
+      debugPrint('AdsScreen: Ads update received, refreshing ads...');
+      _refreshAds();
+    });
+  }
+
+  /// Refresh ads and re-cache videos (called when ads are updated from server)
+  Future<void> _refreshAds() async {
+    // Clear existing video cache paths (new videos will be downloaded)
+    _videoCachePaths.clear();
+
+    // Cancel carousel while refreshing
+    _carouselTimer?.cancel();
+
+    if (mounted) {
+      setState(() => _isLoading = true);
+    }
+
+    // Fetch fresh ads (will bypass cache since it was cleared)
+    await _fetchAds();
+  }
+
   Future<void> _fetchAds() async {
     try {
       final ads = await ApiService.getAds();
       if (mounted) {
         // Filter ads by period (only show ads that are currently active)
         final activeAds = ads.where((ad) => ad.isCurrentlyActive()).toList();
+
+        // Pre-cache all video ads
+        await _preCacheVideos(activeAds);
+
         setState(() {
           _ads = activeAds;
           _isLoading = false;
@@ -136,6 +171,23 @@ class _AdsScreenState extends State<AdsScreen> with WidgetsBindingObserver {
     } catch (e) {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  /// Pre-cache all video ads to local storage
+  Future<void> _preCacheVideos(List<Ad> ads) async {
+    final videoUrls = ads
+        .where((ad) => ad.imageUrl.toLowerCase().endsWith('.mp4'))
+        .map((ad) => ad.imageUrl)
+        .toList();
+
+    if (videoUrls.isEmpty) return;
+
+    debugPrint('AdsScreen: Pre-caching ${videoUrls.length} video(s)...');
+
+    final cachedPaths = await _videoCacheService.cacheVideos(videoUrls);
+    _videoCachePaths.addAll(cachedPaths);
+
+    debugPrint('AdsScreen: Cached ${cachedPaths.length} video(s) locally');
   }
 
   void _startCarousel() {
@@ -262,7 +314,12 @@ class _AdsScreenState extends State<AdsScreen> with WidgetsBindingObserver {
                 final isVideo = ad.imageUrl.toLowerCase().endsWith('.mp4');
 
                 if (isVideo) {
-                  return VideoAdPlayer(videoUrl: ad.imageUrl);
+                  // Use cached local path if available
+                  final localPath = _videoCachePaths[ad.imageUrl];
+                  return VideoAdPlayer(
+                    videoUrl: ad.imageUrl,
+                    localPath: localPath,
+                  );
                 }
                 return CachedNetworkImage(
                   imageUrl: ad.imageUrl,
