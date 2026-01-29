@@ -1,0 +1,67 @@
+{
+  "project_info": {
+    "project_number": "56624690077",
+    "project_id": "glassbox-96e5a",
+    "storage_bucket": "glassbox-96e5a.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:56624690077:android:331aca83c93a547e483574",
+        "android_client_info": {
+          "package_name": "id.glassbox"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBWDGrdo4ZYwVFUfR7KFKxGLIPs2kcOcY0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:56624690077:android:50c1f4459694474a483574",
+        "android_client_info": {
+          "package_name": "id.glassbox.gb_hos_cust"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBWDGrdo4ZYwVFUfR7KFKxGLIPs2kcOcY0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:56624690077:android:dcd09a83faf4d779483574",
+        "android_client_info": {
+          "package_name": "id.glassbox.gb_hos_reception"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBWDGrdo4ZYwVFUfR7KFKxGLIPs2kcOcY0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
