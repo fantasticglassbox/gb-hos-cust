@@ -47,6 +47,7 @@ dependencies:
   url_launcher: ^6.3.1
   webview_flutter: ^4.9.0
   cached_network_image: ^3.4.1
+  flutter_cache_manager: ^3.4.1
 
   # Firebase for push notifications
   firebase_core: ^3.8.1

@@ -23,11 +23,13 @@ class NotificationService {
   final _checkOutController = StreamController<void>.broadcast();
   final _orderStatusController =
       StreamController<Map<String, dynamic>>.broadcast();
+  final _adsUpdateController = StreamController<void>.broadcast();
 
   Stream<Map<String, dynamic>> get onCheckIn => _checkInController.stream;
   Stream<void> get onCheckOut => _checkOutController.stream;
   Stream<Map<String, dynamic>> get onOrderStatus =>
       _orderStatusController.stream;
+  Stream<void> get onAdsUpdate => _adsUpdateController.stream;
 
   /// Initialize FCM and set up message handlers
   Future<void> initialize() async {
@@ -236,6 +238,9 @@ class NotificationService {
       case 'hotel_setting_update':
         _handleHotelSettingUpdate(data);
         break;
+      case 'ads_update':
+        _handleAdsUpdate(data);
+        break;
       default:
         debugPrint('Unknown message type: $type');
     }
@@ -319,6 +324,14 @@ class NotificationService {
     } catch (e) {
       debugPrint('Error reloading hotel settings: $e');
     }
+  }
+
+  void _handleAdsUpdate(Map<String, dynamic> data) {
+    debugPrint('Ads update notification received: $data');
+    // Clear ads cache so fresh ads are fetched
+    StorageService.clearAdsCache();
+    // Notify listeners to refresh ads
+    _adsUpdateController.add(null);
   }
 
   /// Fetch and store active check-in from server (called on app startup)
@@ -416,5 +429,6 @@ class NotificationService {
     _checkInController.close();
     _checkOutController.close();
     _orderStatusController.close();
+    _adsUpdateController.close();
   }
 }
