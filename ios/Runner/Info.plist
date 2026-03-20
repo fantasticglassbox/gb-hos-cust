@@ -51,7 +51,7 @@
 		<false/>
 		<key>NSExceptionDomains</key>
 		<dict>
-			<key>api.glassbox.id</key>
+			<key>begu.glassbox.id</key>
 			<dict>
 				<key>NSIncludesSubdomains</key>
 				<true/>

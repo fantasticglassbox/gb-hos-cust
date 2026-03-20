@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:gb_hos_cust/screens/ads_screen.dart';
 import 'package:gb_hos_cust/services/auth_service.dart';
 import 'package:gb_hos_cust/services/api_service.dart';
@@ -18,6 +19,7 @@ class StartupScreen extends StatefulWidget {
 class _StartupScreenState extends State<StartupScreen> {
   String _statusMessage = "Initializing...";
   String? _uuid;
+  String _appVersion = '';
   Timer? _timer;
   StreamSubscription? _checkInSubscription;
   StreamSubscription? _checkOutSubscription;
@@ -25,8 +27,17 @@ class _StartupScreenState extends State<StartupScreen> {
   @override
   void initState() {
     super.initState();
+    _loadVersion();
     _setupNotificationListeners();
     _startSetup();
+  }
+
+  Future<void> _loadVersion() async {
+    final info = await PackageInfo.fromPlatform();
+    if (!mounted) return;
+    setState(() {
+      _appVersion = 'v${info.version} (${info.buildNumber})';
+    });
   }
 
   @override
@@ -187,7 +198,18 @@ class _StartupScreenState extends State<StartupScreen> {
                   style: TextStyle(fontSize: 12, color: Colors.grey),
                   textAlign: TextAlign.center,
                 ),
-              ]
+              ],
+              if (_appVersion.isNotEmpty) ...[
+                const SizedBox(height: 20),
+                Text(
+                  _appVersion,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Colors.grey,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
             ],
           ),
         ),

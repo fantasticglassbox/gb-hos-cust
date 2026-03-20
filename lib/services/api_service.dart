@@ -602,18 +602,22 @@ class ApiService {
   static Future<List<Order>> getOrders() async {
     final checkInId = await StorageService.getCheckInId();
     final roomNumber = await StorageService.getRoomNumber();
+    final hotelId = await StorageService.getHotelId();
 
-    final uri = Uri.parse('$baseUrl/orders').replace(
-      queryParameters: {
-        // Prefer check_in_id if available (new flow)
-        if (checkInId != null) 'check_in_id': checkInId.toString(),
-        // Fallback to room_number for legacy support
-        if (checkInId == null &&
-            roomNumber != null &&
-            roomNumber.trim().isNotEmpty)
-          'room_number': roomNumber,
-        if (checkInId == null) 'active_stay_only': 'true',
-      },
+    final params = <String, String>{
+      // Prefer check_in_id if available (new flow)
+      if (checkInId != null) 'check_in_id': checkInId.toString(),
+      // Fallback to room_number for legacy support
+      if (checkInId == null &&
+          roomNumber != null &&
+          roomNumber.trim().isNotEmpty)
+        'room_number': roomNumber,
+      if (checkInId == null) 'active_stay_only': 'true',
+      if (hotelId != null && checkInId == null) 'hotel_id': hotelId.toString(),
+    };
+
+    final uri = Uri.parse('$baseUrl/orders/guest').replace(
+      queryParameters: params.isNotEmpty ? params : null,
     );
 
     final response = await http.get(

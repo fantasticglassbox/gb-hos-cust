@@ -1,4 +1,4 @@
 {
-  "apiUrl": "https://api.glassbox.id/hos/prod/api",
-  "wsUrl": "wss://api.glassbox.id/hos/prod/ws"
+  "apiUrl": "https://begu.glassbox.id/hos/prod/api",
+  "wsUrl": "wss://begu.glassbox.id/hos/prod/ws"
 }
