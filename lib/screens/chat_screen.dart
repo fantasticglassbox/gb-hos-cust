@@ -6,7 +6,14 @@ import 'package:gb_hos_cust/services/storage_service.dart';
 import 'package:gb_hos_cust/services/api_service.dart';
 
 class ChatScreen extends StatefulWidget {
-  const ChatScreen({super.key});
+  /// Which staff role this thread talks to. 'reception' (front desk) is
+  /// always available; 'restaurant' is only available while the guest has
+  /// an active order (the backend gates creation either way).
+  final String target;
+
+  const ChatScreen({super.key, this.target = 'reception'});
+
+  bool get isRestaurant => target == 'restaurant';
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -52,8 +59,9 @@ class _ChatScreenState extends State<ChatScreen> {
         throw Exception('Room not found. Please check in first.');
       }
 
-      // Get or create chat (includes check_in_id automatically)
-      final chat = await ApiService.createOrGetChat(roomId);
+      // Get or create chat for the requested target (reception/restaurant).
+      final chat =
+          await ApiService.createOrGetChat(roomId, target: widget.target);
 
       final chatId = chat['ID'] ?? chat['id'];
       if (chatId == null) {
@@ -124,9 +132,18 @@ class _ChatScreenState extends State<ChatScreen> {
             timestamp = DateTime.now();
           }
           
+          // Preserve the three sender categories from the server: receptionist
+          // (staff reply, shown left), system (server-authored notices like
+          // "Order #N received"), everything else is the guest themselves.
+          final rawSender = msg['sender'];
+          final localSender = rawSender == 'receptionist'
+              ? 'reception'
+              : rawSender == 'system'
+                  ? 'system'
+                  : 'me';
           _messages.add({
             'text': msg['content'] ?? '',
-            'sender': msg['sender'] == 'receptionist' ? 'reception' : 'me',
+            'sender': localSender,
             'timestamp': timestamp,
           });
         }
@@ -138,6 +155,14 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _connectWebSocket() async {
+    // Close any previous channel before opening a new one so retries don't
+    // stack listeners (each lingering listener would deliver the same echo
+    // again, producing duplicate bubbles).
+    try {
+      await _channel?.sink.close();
+    } catch (_) {/* ignore */}
+    _channel = null;
+
     if (_chatId == null || _roomId == null) {
       setState(() {
         _connectionError = true;
@@ -376,13 +401,11 @@ class _ChatScreenState extends State<ChatScreen> {
       print('Customer sending message: ${jsonEncode(messagePayload)}');
       _channel!.sink.add(jsonEncode(messagePayload));
 
-      setState(() {
-        _messages.add({
-          'text': message,
-          'sender': 'me',
-          'timestamp': DateTime.now(),
-        });
-      });
+      // Don't optimistically append the message here — the server echoes it
+      // back over the WebSocket and the inbound handler renders it. Adding
+      // locally + relying on a timestamp-based dedupe on echo was racy when
+      // the server's RFC3339 timestamps and the device clock weren't in lockstep,
+      // which is what produced the visible double-bubbles.
 
       _controller.clear();
       _scrollToBottom();
@@ -426,23 +449,31 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Reception and Restaurant threads share the same UI; only the header
+    // accent, icon, and label change so guests can tell them apart.
+    final isRestaurant = widget.isRestaurant;
+    final accent =
+        isRestaurant ? const Color(0xFFE07A23) : const Color(0xFF06A77D);
+    final headerIcon =
+        isRestaurant ? Icons.restaurant_menu : Icons.support_agent;
+    final headerTitle = isRestaurant ? 'Restaurant' : 'Reception';
     return Scaffold(
       backgroundColor: const Color(0xFFF8F9FA),
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: const Color(0xFF06A77D),
+        backgroundColor: accent,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
           onPressed: () => Navigator.pop(context),
         ),
         title: Row(
           children: [
-            const CircleAvatar(
+            CircleAvatar(
               radius: 18,
               backgroundColor: Colors.white,
               child: Icon(
-                Icons.support_agent,
-                color: Color(0xFF06A77D),
+                headerIcon,
+                color: accent,
                 size: 20,
               ),
             ),
@@ -450,8 +481,8 @@ class _ChatScreenState extends State<ChatScreen> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Reception',
+                Text(
+                  headerTitle,
                   style: TextStyle(
                     color: Colors.white,
                     fontSize: 18,

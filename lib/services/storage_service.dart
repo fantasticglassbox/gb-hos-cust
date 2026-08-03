@@ -29,6 +29,11 @@ class StorageService {
   // Language preference
   static const String keyLanguagePreference = 'language_preference';
 
+  // "How to order" walkthrough — stores the check-in id it was last shown for
+  // so every new guest in the room gets it once, without nagging the same
+  // guest on every menu visit.
+  static const String keyOrderGuideSeenFor = 'order_guide_seen_for';
+
   static Future<void> saveAuthData({
     required String token,
     required int hotelId,
@@ -255,6 +260,31 @@ class StorageService {
   static Future<String?> getLanguagePreference() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString(keyLanguagePreference);
+  }
+
+  // "How to order" walkthrough methods
+  //
+  // The tablet lives in the room, not in a guest's pocket, so a plain
+  // "seen once, ever" flag would hide the walkthrough from every guest after
+  // the first. Tying it to the check-in id resets it at each new stay.
+  static String _orderGuideStayKey(int? checkInId) =>
+      checkInId?.toString() ?? 'no_checkin';
+
+  /// Whether the current guest has already been shown the ordering guide.
+  static Future<bool> hasSeenOrderGuide() async {
+    final prefs = await SharedPreferences.getInstance();
+    final seenFor = prefs.getString(keyOrderGuideSeenFor);
+    if (seenFor == null) return false;
+    return seenFor == _orderGuideStayKey(prefs.getInt(keyCheckInId));
+  }
+
+  /// Remember that the current guest has seen the ordering guide.
+  static Future<void> markOrderGuideSeen() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      keyOrderGuideSeenFor,
+      _orderGuideStayKey(prefs.getInt(keyCheckInId)),
+    );
   }
 
   // Cart storage methods

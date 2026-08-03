@@ -1,5 +1,6 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:gb_hos_cust/components/how_to_order_guide.dart';
 import 'package:gb_hos_cust/services/api_service.dart';
 import 'package:gb_hos_cust/services/localization_service.dart';
 import 'package:gb_hos_cust/services/storage_service.dart';
@@ -30,6 +31,10 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
   bool _isGridView = false;
   String _searchQuery = '';
   final _localizationService = LocalizationService();
+  // Per-category header widget keys, used to scroll the right section into
+  // view when a category chip is tapped (jump-to behaviour while sticky
+  // headers track scroll position).
+  final Map<int, GlobalKey> _categoryHeaderKeys = {};
 
   @override
   void initState() {
@@ -43,6 +48,46 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
         _searchQuery = _searchController.text;
       });
     });
+    // Auto-highlight whichever category section is currently in view as the
+    // guest scrolls. Cheap O(N) sweep over section header keys; each section
+    // header carries a GlobalKey we attached during build.
+    _scrollController.addListener(_updateActiveCategoryOnScroll);
+  }
+
+  @override
+  void dispose() {
+    _scrollController.removeListener(_updateActiveCategoryOnScroll);
+    _scrollController.dispose();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  // Tracks the previously-selected index so we only call setState when the
+  // active chip actually changes — cheap to call on every scroll tick.
+  int _lastActiveCategory = 0;
+
+  void _updateActiveCategoryOnScroll() {
+    if (_searchQuery.isNotEmpty || _categoryHeaderKeys.isEmpty) return;
+    // The pinned chip rail sits at the top of the scroll view; treat any
+    // section header whose top edge is within ~80 px of the viewport top as
+    // "active". The last such index wins, so as the guest scrolls down the
+    // chip advances naturally.
+    int active = 0;
+    const threshold = 80.0;
+    for (final entry in _categoryHeaderKeys.entries) {
+      final ctx = entry.value.currentContext;
+      if (ctx == null) continue;
+      final box = ctx.findRenderObject();
+      if (box is! RenderBox) continue;
+      final topY = box.localToGlobal(Offset.zero).dy;
+      if (topY <= threshold) {
+        active = entry.key;
+      }
+    }
+    if (active != _lastActiveCategory) {
+      _lastActiveCategory = active;
+      setState(() => _selectedCategoryIndex = active);
+    }
   }
 
   Future<void> _loadCart() async {
@@ -51,7 +96,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
       if (cartData != null && mounted) {
         // Load service data first to match items
         final service = await _serviceFuture;
-        if (service != null && mounted) {
+        if (mounted) {
           setState(() {
             _cart.clear();
             // Reconstruct cart items from stored data
@@ -74,6 +119,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
                   final quantity = itemData['quantity'] as int? ?? 1;
                   final modifiersData =
                       itemData['selectedModifiers'] as Map? ?? {};
+                  final notes = (itemData['notes'] ?? '').toString();
                   final selectedModifiers = <int, int>{};
 
                   modifiersData.forEach((modIdStr, optId) {
@@ -89,6 +135,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
                     item: menuItem,
                     quantity: quantity,
                     selectedModifiers: selectedModifiers,
+                    notes: notes,
                   );
                 }
               }
@@ -114,6 +161,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
         cartData[itemId.toString()] = {
           'quantity': cartItem.quantity,
           'selectedModifiers': modifiersMap,
+          'notes': cartItem.notes,
         };
       });
 
@@ -133,27 +181,29 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
 
   Future<void> _loadDefaultLayout() async {
     final layout = await StorageService.getDefaultLayout();
+    if (!mounted) return;
     setState(() {
       _isGridView = layout == 'grid';
     });
   }
 
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    _searchController.dispose();
-    super.dispose();
-  }
-
-  void _addToCart(MenuItem item, Map<int, int> selectedModifiers) {
+  void _addToCart(MenuItem item, Map<int, int> selectedModifiers,
+      {String notes = ''}) {
     setState(() {
       if (_cart.containsKey(item.id)) {
         _cart[item.id]!.quantity++;
+        // Overwrite the note when the guest re-adds the item: editing the
+        // sheet a second time should reflect what they typed there, not
+        // accumulate stale notes from the previous add.
+        if (notes.isNotEmpty || _cart[item.id]!.notes.isEmpty) {
+          _cart[item.id]!.notes = notes;
+        }
       } else {
         _cart[item.id] = CartItem(
           item: item,
           quantity: 1,
           selectedModifiers: selectedModifiers,
+          notes: notes,
         );
       }
     });
@@ -227,7 +277,239 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
     ).format(price);
   }
 
-  Future<void> _placeOrder() async {
+  // _hasMeaningfulDescription guards the card subtitle. Hotels frequently fill
+  // the description with the category name or the item name itself, which
+  // makes every card look like "Pizza · Pizza" — we'd rather show nothing.
+  bool _hasMeaningfulDescription(MenuItem item) {
+    final desc = item.description.trim();
+    if (desc.isEmpty) return false;
+    if (desc.toLowerCase() == item.name.trim().toLowerCase()) return false;
+    return true;
+  }
+
+  Widget _buildCardDescription(MenuItem item) {
+    return Text(
+      item.description,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(
+        fontSize: 12,
+        color: Color(0xFF6B7280),
+        height: 1.3,
+      ),
+    );
+  }
+
+  // Opens a checkout confirmation sheet: shows what the guest is about to
+  // order (incl. each item's per-item note) and lets them attach a single
+  // order-wide instruction ("deliver to balcony, knock twice") before
+  // committing. Confirming pops the sheet and hands off to _placeOrder.
+  void _showCheckoutSheet() {
+    if (_cart.isEmpty) return;
+    final orderNotesController = TextEditingController();
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        final totalItems = _getTotalItems();
+        final total = _calculateTotal();
+        return Padding(
+          // Lift the sheet so the keyboard doesn't cover the notes input.
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
+          ),
+          child: Container(
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 16),
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.grey[300],
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    Text(
+                      _localizationService.translate('review_order',
+                          fallback: 'Review your order'),
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF1A1A2E),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: _cart.length,
+                        separatorBuilder: (_, __) => Divider(
+                          height: 18,
+                          color: Colors.grey[200],
+                        ),
+                        itemBuilder: (context, index) {
+                          final entry = _cart.values.elementAt(index);
+                          return Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SizedBox(
+                                width: 26,
+                                child: Text(
+                                  '${entry.quantity}×',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFF06A77D),
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      entry.item.name,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 15,
+                                      ),
+                                    ),
+                                    if (entry.notes.isNotEmpty)
+                                      Padding(
+                                        padding:
+                                            const EdgeInsets.only(top: 4),
+                                        child: Text(
+                                          entry.notes,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontStyle: FontStyle.italic,
+                                            color: Colors.grey[600],
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Text(
+                                _formatPrice(
+                                    entry.item.price * entry.quantity),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      _localizationService.translate('order_notes',
+                          fallback: 'Order notes (optional)'),
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF1A1A2E),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: orderNotesController,
+                      maxLines: 3,
+                      minLines: 2,
+                      maxLength: 280,
+                      decoration: InputDecoration(
+                        hintText: _localizationService.translate(
+                            'order_notes_placeholder',
+                            fallback:
+                                'e.g. deliver to balcony, knock twice'),
+                        hintStyle: TextStyle(
+                          color: Colors.grey[500],
+                          fontSize: 14,
+                        ),
+                        filled: true,
+                        fillColor: const Color(0xFFF8F9FA),
+                        contentPadding: const EdgeInsets.all(14),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide.none,
+                        ),
+                        counterText: '',
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '$totalItems ${_localizationService.translate(totalItems == 1 ? 'item' : 'items', fallback: totalItems == 1 ? 'item' : 'items')}',
+                          style: TextStyle(color: Colors.grey[600]),
+                        ),
+                        Text(
+                          _formatPrice(total),
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF06A77D),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        onPressed: () {
+                          final notes = orderNotesController.text.trim();
+                          Navigator.pop(sheetContext);
+                          _placeOrder(orderNotes: notes);
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF06A77D),
+                          foregroundColor: Colors.white,
+                          padding:
+                              const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          elevation: 0,
+                        ),
+                        child: Text(
+                          _localizationService.translate('confirm_order',
+                              fallback: 'Confirm order'),
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _placeOrder({String orderNotes = ''}) async {
     if (_cart.isEmpty) return;
 
     try {
@@ -244,7 +526,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
           'menu_item_id': cartItem.item.id,
           'quantity': cartItem.quantity,
           'price': cartItem.item.price,
-          'notes': 'Mobile App Order',
+          'notes': cartItem.notes,
           'modifier_option_ids': modifierOptionIds,
         });
       }
@@ -252,6 +534,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
       await ApiService.createOrderBatch(
         totalAmount: totalAmount,
         items: orderItems,
+        orderNotes: orderNotes,
       );
 
       if (mounted) {
@@ -388,7 +671,16 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
           }
 
           final service = snapshot.data!;
-          final displayedItems = _getDisplayedItems(service);
+          final canOrder = service.allowOrder == 1;
+          // Cross-category list of items the kitchen has flagged as featured.
+          // Hidden during search so the search results stay focused.
+          final featured = _searchQuery.isEmpty
+              ? [
+                  for (final cat in service.categories)
+                    for (final item in cat.items)
+                      if (item.isFeatured) item,
+                ]
+              : const <MenuItem>[];
 
           return Stack(
             children: [
@@ -396,72 +688,55 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
                 controller: _scrollController,
                 slivers: [
                   _buildSliverAppBar(service),
+                  // Search bar scrolls away with the rest of the content.
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                      child: Column(
-                        children: [
-                          _buildSearchAndToggle(),
-                          const SizedBox(height: 16),
-                          if (_searchQuery.isEmpty &&
-                              service.categories.isNotEmpty)
-                            _buildCategories(service),
-                        ],
-                      ),
+                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                      child: _buildSearchAndToggle(),
                     ),
                   ),
-                  if (displayedItems.isEmpty)
-                    SliverFillRemaining(
-                      child: Center(
-                        child: Text(
-                            _localizationService.translate('no_items_found'),
-                            style: const TextStyle(color: Colors.grey)),
-                      ),
-                    )
-                  else
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
-                      sliver: _isGridView
-                          ? FutureBuilder<int>(
-                              future: StorageService.getNoItemSection(),
-                              builder: (context, snapshot) {
-                                final crossAxisCount = snapshot.data ?? 2;
-                                return SliverGrid(
-                                  gridDelegate:
-                                      SliverGridDelegateWithFixedCrossAxisCount(
-                                    crossAxisCount: crossAxisCount,
-                                    mainAxisSpacing: 16,
-                                    crossAxisSpacing: 16,
-                                    childAspectRatio: 0.75,
-                                  ),
-                                  delegate: SliverChildBuilderDelegate(
-                                    (context, index) => _buildMenuItemCard(
-                                        displayedItems[index],
-                                        isGrid: true),
-                                    childCount: displayedItems.length,
-                                  ),
-                                );
-                              },
-                            )
-                          : SliverList(
-                              delegate: SliverChildBuilderDelegate(
-                                (context, index) => Padding(
-                                  padding: const EdgeInsets.only(bottom: 16),
-                                  child: _buildMenuItemCard(
-                                      displayedItems[index],
-                                      isGrid: false),
-                                ),
-                                childCount: displayedItems.length,
-                              ),
-                            ),
+                  // Featured carousel sits between search and the pinned
+                  // chip rail so it scrolls away when the guest dives into
+                  // the menu (Uber Eats pattern).
+                  if (featured.isNotEmpty)
+                    SliverToBoxAdapter(
+                      child: _buildFeaturedCarousel(featured, canOrder),
                     ),
+                  // Pinned category chip rail — sticks to the top under the
+                  // app bar as the guest scrolls. The active chip
+                  // auto-tracks which category section is currently in view
+                  // (see _scrollController listener in initState).
+                  if (_searchQuery.isEmpty && service.categories.isNotEmpty)
+                    SliverPersistentHeader(
+                      pinned: true,
+                      delegate: _PinnedChipsDelegate(
+                        height: 56,
+                        child: ColoredBox(
+                          color: const Color(0xFFF2F4F8),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                            child: _buildCategoryChips(service),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ..._buildMenuBody(service, canOrder),
+                  // Reserve room at the bottom so the floating cart bar never
+                  // sits on top of the last menu card. Without this the last
+                  // row's Tambah button is partially covered and mistaps land
+                  // on the order CTA instead.
+                  SliverPadding(
+                    padding: EdgeInsets.only(
+                        bottom:
+                            (canOrder && _cart.isNotEmpty) ? 140 : 32),
+                  ),
                 ],
               ),
-              if (_cart.isNotEmpty)
+              if (canOrder && _cart.isNotEmpty)
                 Positioned(
-                  left: 16,
-                  right: 16,
-                  bottom: 24,
+                  left: 12,
+                  right: 12,
+                  bottom: 16,
                   child: _buildFloatingCartBar(),
                 ),
             ],
@@ -471,25 +746,186 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
     );
   }
 
-  List<MenuItem> _getDisplayedItems(Service service) {
-    List<MenuItem> items = [];
+  // _buildMenuBody returns either a flat search-result list (when the user is
+  // typing) or one sticky-header + items sliver group per category (otherwise).
+  List<Widget> _buildMenuBody(Service service, bool canOrder) {
     if (_searchQuery.isNotEmpty) {
-      // Global search
-      for (var cat in service.categories) {
-        items.addAll(cat.items);
+      final matches = [
+        for (final cat in service.categories)
+          for (final item in cat.items)
+            if (item.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+                item.description
+                    .toLowerCase()
+                    .contains(_searchQuery.toLowerCase()))
+              item,
+      ];
+      if (matches.isEmpty) {
+        return [
+          SliverFillRemaining(
+            child: Center(
+              child: Text(
+                _localizationService.translate('no_items_found'),
+                style: const TextStyle(color: Colors.grey),
+              ),
+            ),
+          ),
+        ];
       }
-      return items.where((item) {
-        return item.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-            item.description.toLowerCase().contains(_searchQuery.toLowerCase());
-      }).toList();
-    } else {
-      // Category filter
-      if (service.categories.isNotEmpty &&
-          _selectedCategoryIndex < service.categories.length) {
-        return service.categories[_selectedCategoryIndex].items;
-      }
-      return [];
+      return [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+          sliver: _buildItemSliver(matches, canOrder),
+        ),
+      ];
     }
+
+    if (service.categories.isEmpty) {
+      return [
+        SliverFillRemaining(
+          child: Center(
+            child: Text(_localizationService.translate('no_items_found'),
+                style: const TextStyle(color: Colors.grey)),
+          ),
+        ),
+      ];
+    }
+
+    final slivers = <Widget>[];
+    for (var index = 0; index < service.categories.length; index++) {
+      final category = service.categories[index];
+      if (category.items.isEmpty) continue;
+      final key =
+          _categoryHeaderKeys.putIfAbsent(index, () => GlobalKey());
+      // Inline (non-sticky) section title. The pinned chip rail above does
+      // the wayfinding now, so this header just provides reading context as
+      // the guest scrolls. Its GlobalKey is what the chip-tap scroll uses
+      // to land here, and what the scroll listener watches for activation.
+      slivers.add(
+        SliverToBoxAdapter(
+          child: Padding(
+            key: key,
+            padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
+            child: Row(
+              children: [
+                Text(
+                  category.name,
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF1A1A2E),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF06A77D).withOpacity(0.10),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '${category.items.length}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF06A77D),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      slivers.add(
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+          sliver: _buildItemSliver(category.items, canOrder),
+        ),
+      );
+    }
+    return slivers;
+  }
+
+  // Renders either a grid or a list sliver of menu items, sharing the same
+  // layout rules used previously by the single-category list.
+  Widget _buildItemSliver(List<MenuItem> items, bool canOrder) {
+    if (_isGridView) {
+      // Auto-fit columns by target card width so the grid scales naturally
+      // between phones and tablets — on a phone (~360 px) we get 2 cols,
+      // on a tablet (~800–1000 px) we get 3–4 cols, without the hotel's
+      // `no_item_section` setting forcing a broken 1-col layout.
+      return SliverGrid(
+        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: 220,
+          mainAxisSpacing: 14,
+          crossAxisSpacing: 14,
+          childAspectRatio: 0.82,
+        ),
+        delegate: SliverChildBuilderDelegate(
+          (context, index) => _buildMenuItemCard(items[index],
+              isGrid: true, canOrder: canOrder),
+          childCount: items.length,
+        ),
+      );
+    }
+    return SliverList(
+      delegate: SliverChildBuilderDelegate(
+        (context, index) => Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: _buildMenuItemCard(items[index],
+              isGrid: false, canOrder: canOrder),
+        ),
+        childCount: items.length,
+      ),
+    );
+  }
+
+  Widget _buildFeaturedCarousel(List<MenuItem> items, bool canOrder) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Row(
+              children: [
+                const Icon(Icons.star_rounded,
+                    size: 22, color: Color(0xFFE07A23)),
+                const SizedBox(width: 6),
+                Text(
+                  _localizationService.translate('featured',
+                      fallback: 'Featured'),
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF1A1A2E),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            height: 210,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              itemCount: items.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 12),
+              itemBuilder: (context, index) {
+                final item = items[index];
+                return SizedBox(
+                  width: 170,
+                  child: _buildMenuItemCard(item,
+                      isGrid: true, canOrder: canOrder),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildSearchAndToggle() {
@@ -551,7 +987,11 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
     );
   }
 
-  Widget _buildCategories(Service service) {
+  // _buildCategoryChips renders the horizontal jump-to bar above the menu.
+  // Tapping a chip scrolls the matching sticky-header section into view via
+  // the registered GlobalKey, and the chip styling no longer drives which
+  // items are visible — sticky headers do that as the user scrolls.
+  Widget _buildCategoryChips(Service service) {
     return SizedBox(
       height: 40,
       child: ListView.separated(
@@ -561,7 +1001,19 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
         itemBuilder: (context, index) {
           final isSelected = _selectedCategoryIndex == index;
           return GestureDetector(
-            onTap: () => setState(() => _selectedCategoryIndex = index),
+            onTap: () {
+              setState(() => _selectedCategoryIndex = index);
+              final key = _categoryHeaderKeys[index];
+              final ctx = key?.currentContext;
+              if (ctx != null) {
+                Scrollable.ensureVisible(
+                  ctx,
+                  duration: const Duration(milliseconds: 350),
+                  curve: Curves.easeOutCubic,
+                  alignment: 0.0,
+                );
+              }
+            },
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
               decoration: BoxDecoration(
@@ -601,8 +1053,13 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
   }
 
   Widget _buildSliverAppBar(Service service) {
+    // When the service has an uploaded image we let it breathe at 180px; when
+    // it falls back to the generated gradient we shrink to 110px because the
+    // gradient adds no information and steals real-estate from the menu.
+    final hasImage = service.imageUrl.isNotEmpty;
+    final expandedHeight = hasImage ? 180.0 : 110.0;
     return SliverAppBar(
-      expandedHeight: 200.0,
+      expandedHeight: expandedHeight,
       floating: false,
       pinned: true,
       backgroundColor: const Color(0xFF1A1A2E),
@@ -619,6 +1076,25 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
           onPressed: () => Navigator.pop(context),
         ),
       ),
+      actions: [
+        // Always-available way back into the walkthrough. The one-shot sheet
+        // covers first-timers; this covers the guest who dismissed it, the
+        // second guest sharing the room, and staff explaining it over a call.
+        if (service.allowOrder == 1)
+          Container(
+            margin: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: Colors.black.withOpacity(0.3),
+              shape: BoxShape.circle,
+            ),
+            child: IconButton(
+              icon: const Icon(Icons.help_outline, color: Colors.white),
+              tooltip: _localizationService.translate('how_to_order_title',
+                  fallback: 'How to order'),
+              onPressed: () => HowToOrderGuide.show(context),
+            ),
+          ),
+      ],
       flexibleSpace: FlexibleSpaceBar(
         stretchModes: const [
           StretchMode.zoomBackground,
@@ -636,7 +1112,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
         background: Stack(
           fit: StackFit.expand,
           children: [
-            service.imageUrl.isNotEmpty
+            hasImage
                 ? CachedNetworkImage(
                     imageUrl: service.imageUrl,
                     fit: BoxFit.cover,
@@ -662,26 +1138,60 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
   }
 
   Widget _buildPlaceholderBackground() {
+    // Compact teal slab; deliberately icon-free since the AppBar title already
+    // names the service and the dome icon was hogging vertical space.
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF2C3E50), Color(0xFF06A77D)],
+          colors: [Color(0xFF1F4F47), Color(0xFF06A77D)],
         ),
-      ),
-      child: const Center(
-        child: Icon(Icons.room_service, size: 80, color: Colors.white24),
       ),
     );
   }
 
-  Widget _buildMenuItemCard(MenuItem item, {required bool isGrid}) {
+  // Image fallback: a soft tinted card with the item's first letter in the
+  // centre. Replaces the generic fork-knife icon that made every imageless
+  // menu look identical. The palette is keyed off the item id so each item
+  // gets a stable colour across rebuilds.
+  Widget _buildItemImageFallback(MenuItem item, {required double fontSize}) {
+    const palette = [
+      // Each tuple is (background, foreground) — soft warm hospitality tones.
+      [Color(0xFFFDE8D8), Color(0xFFB45309)], // peach
+      [Color(0xFFD9F6E1), Color(0xFF047857)], // mint
+      [Color(0xFFDDEEFF), Color(0xFF1E3A8A)], // sky
+      [Color(0xFFE9DCFB), Color(0xFF5B21B6)], // lilac
+      [Color(0xFFFDD8E0), Color(0xFFBE185D)], // rose
+      [Color(0xFFFAEFC9), Color(0xFF92400E)], // butter
+    ];
+    final pair = palette[item.id.abs() % palette.length];
+    final letter = item.name.trim().isNotEmpty
+        ? item.name.trim()[0].toUpperCase()
+        : '·';
+    return Container(
+      color: pair[0],
+      alignment: Alignment.center,
+      child: Text(
+        letter,
+        style: TextStyle(
+          color: pair[1],
+          fontSize: fontSize,
+          fontWeight: FontWeight.w900,
+          height: 1.0,
+          letterSpacing: -0.5,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMenuItemCard(MenuItem item,
+      {required bool isGrid, required bool canOrder}) {
     final cartItem = _cart[item.id];
     final quantity = cartItem?.quantity ?? 0;
 
     return GestureDetector(
-      onTap: () => _showItemDetail(item),
+      onTap: () => _showItemDetail(item, canOrder: canOrder),
       child: Container(
         height: isGrid ? null : 110,
         decoration: BoxDecoration(
@@ -699,30 +1209,27 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
             ? Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
+                  // Fixed-aspect image area so the name + price strip below
+                  // it gets guaranteed space. Previously this was wrapped in
+                  // Expanded which let the image steal all remaining height
+                  // (especially bad at 1-col fallback widths).
+                  AspectRatio(
+                    aspectRatio: 1.35,
                     child: Stack(
+                      fit: StackFit.expand,
                       children: [
-                        Container(
-                          width: double.infinity,
-                          decoration: const BoxDecoration(
-                            borderRadius:
-                                BorderRadius.vertical(top: Radius.circular(16)),
-                            color: Color(0xFFF8F9FA),
-                          ),
-                          child: ClipRRect(
-                            borderRadius: const BorderRadius.vertical(
-                                top: Radius.circular(16)),
-                            child: item.imageUrl.isNotEmpty
-                                ? CachedNetworkImage(
-                                    imageUrl: item.imageUrl,
-                                    fit: BoxFit.cover,
-                                    errorWidget: (_, __, ___) => const Icon(
-                                        Icons.restaurant,
-                                        color: Colors.grey),
-                                  )
-                                : const Icon(Icons.restaurant,
-                                    color: Colors.grey, size: 40),
-                          ),
+                        ClipRRect(
+                          borderRadius: const BorderRadius.vertical(
+                              top: Radius.circular(16)),
+                          child: item.imageUrl.isNotEmpty
+                              ? CachedNetworkImage(
+                                  imageUrl: item.imageUrl,
+                                  fit: BoxFit.cover,
+                                  errorWidget: (_, __, ___) =>
+                                      _buildItemImageFallback(item,
+                                          fontSize: 36),
+                                )
+                              : _buildItemImageFallback(item, fontSize: 36),
                         ),
                         if (quantity > 0)
                           Positioned(
@@ -779,14 +1286,9 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
               )
             : Row(
                 children: [
-                  Container(
+                  SizedBox(
                     width: 110,
                     height: 110,
-                    decoration: const BoxDecoration(
-                      borderRadius:
-                          BorderRadius.horizontal(left: Radius.circular(16)),
-                      color: Color(0xFFF8F9FA),
-                    ),
                     child: ClipRRect(
                       borderRadius: const BorderRadius.horizontal(
                           left: Radius.circular(16)),
@@ -794,12 +1296,10 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
                           ? CachedNetworkImage(
                               imageUrl: item.imageUrl,
                               fit: BoxFit.cover,
-                              errorWidget: (_, __, ___) => const Icon(
-                                  Icons.restaurant,
-                                  color: Colors.grey),
+                              errorWidget: (_, __, ___) =>
+                                  _buildItemImageFallback(item, fontSize: 32),
                             )
-                          : const Icon(Icons.restaurant,
-                              color: Colors.grey, size: 30),
+                          : _buildItemImageFallback(item, fontSize: 32),
                     ),
                   ),
                   Expanded(
@@ -822,17 +1322,14 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                item.description,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.grey[600],
-                                  height: 1.2,
-                                ),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                              // Only show the subtitle when it adds info.
+                              // Empty descriptions and ones that duplicate the
+                              // name (a common data-entry pattern) just
+                              // produced visual noise on every card.
+                              if (_hasMeaningfulDescription(item)) ...[
+                                const SizedBox(height: 4),
+                                _buildCardDescription(item),
+                              ],
                             ],
                           ),
                           Row(
@@ -846,7 +1343,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
                                   fontSize: 14,
                                 ),
                               ),
-                              if (quantity > 0)
+                              if (canOrder && quantity > 0)
                                 Container(
                                   height: 32,
                                   decoration: BoxDecoration(
@@ -896,30 +1393,46 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
                                     ],
                                   ),
                                 )
-                              else
+                              else if (canOrder)
                                 Material(
                                   color: Colors.transparent,
                                   child: InkWell(
-                                    onTap: () => _showItemDetail(item),
+                                    onTap: () => _showItemDetail(item,
+                                        canOrder: canOrder),
                                     borderRadius: BorderRadius.circular(12),
+                                    // Solid green pill so the add action lives
+                                    // in the same colour family as the cart
+                                    // stepper and the "Pesan" CTA. Dark navy
+                                    // here used to read as a different intent.
                                     child: Container(
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 16, vertical: 8),
                                       decoration: BoxDecoration(
-                                        color: const Color(0xFF1A1A2E),
+                                        color: const Color(0xFF06A77D),
                                         borderRadius: BorderRadius.circular(12),
                                       ),
-                                      child: Text(
-                                        _localizationService.translate('add'),
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 12,
-                                        ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(Icons.add,
+                                              size: 14, color: Colors.white),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            _localizationService
+                                                .translate('add'),
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
                                   ),
-                                ),
+                                )
+                              else
+                                const SizedBox.shrink(),
                             ],
                           ),
                         ],
@@ -932,92 +1445,142 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
     );
   }
 
+  // Floating "cart" bar that hovers above the menu. Treated as a single
+  // tappable pill — tapping anywhere (not just the CTA) opens the checkout
+  // sheet, which is more thumb-friendly than aiming for the small button.
   Widget _buildFloatingCartBar() {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(20),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+    final totalItems = _getTotalItems();
+    final itemsLabel = _localizationService.translate(
+      totalItems == 1 ? 'item' : 'items',
+      fallback: totalItems == 1 ? 'item' : 'items',
+    );
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: _showCheckoutSheet,
+        borderRadius: BorderRadius.circular(22),
+        child: Ink(
           decoration: BoxDecoration(
-            color: const Color(0xFF1A1A2E).withOpacity(0.9),
-            borderRadius: BorderRadius.circular(20),
+            // Subtle dark backing so the green badge + green CTA pop against it.
+            color: const Color(0xFF111827),
+            borderRadius: BorderRadius.circular(22),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withOpacity(0.2),
-                blurRadius: 20,
+                color: const Color(0xFF06A77D).withOpacity(0.22),
+                blurRadius: 22,
                 offset: const Offset(0, 10),
+              ),
+              BoxShadow(
+                color: Colors.black.withOpacity(0.18),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
               ),
             ],
           ),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.1),
-                  shape: BoxShape.circle,
-                ),
-                child: Text(
-                  '${_getTotalItems()}',
-                  style: const TextStyle(
-                    color: Color(0xFF06A77D),
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
+            child: Row(
+              children: [
+                // Solid green leading badge: cart icon + item count.
+                // White-on-green gives the badge real visual weight, fixing the
+                // previous low-contrast white-on-translucent-dark look.
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF06A77D),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.shopping_basket_rounded,
+                          color: Colors.white, size: 18),
+                      const SizedBox(width: 8),
+                      Text(
+                        '$totalItems',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 16,
+                          height: 1.0,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      _localizationService.translate('total'),
-                      style: const TextStyle(
-                        color: Colors.white54,
-                        fontSize: 12,
+                const SizedBox(width: 14),
+                // Total — item count caption + bold total. Caption is brighter
+                // than the previous white54 so it stays legible.
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '$totalItems $itemsLabel',
+                        style: const TextStyle(
+                          color: Color(0xFFB6C2CF),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          height: 1.0,
+                        ),
                       ),
-                    ),
-                    Text(
-                      _formatPrice(_calculateTotal()),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 18,
+                      const SizedBox(height: 4),
+                      Text(
+                        _formatPrice(_calculateTotal()),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 18,
+                          height: 1.0,
+                          letterSpacing: -0.2,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-              ElevatedButton(
-                onPressed: _placeOrder,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF06A77D),
-                  foregroundColor: Colors.white,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                    ],
                   ),
-                  elevation: 0,
                 ),
-                child: Text(
-                  _localizationService.translate('place_order'),
-                  style: const TextStyle(fontWeight: FontWeight.bold),
+                // CTA: same green family as badge + add-buttons. Arrow
+                // reinforces "tap to proceed".
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 16, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF06A77D),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _localizationService.translate('place_order'),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 14,
+                          letterSpacing: 0.2,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      const Icon(Icons.arrow_forward_rounded,
+                          color: Colors.white, size: 18),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  void _showItemDetail(MenuItem item) {
+  void _showItemDetail(MenuItem item, {required bool canOrder}) {
     final cartItem = _cart[item.id];
     Map<int, int> selectedModifiers = cartItem?.selectedModifiers ?? {};
+    final notesController =
+        TextEditingController(text: cartItem?.notes ?? '');
 
     showModalBottomSheet(
       context: context,
@@ -1153,6 +1716,59 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
                           ]),
                         ),
                       ),
+                      // Per-item note input, shown for every menu item. Lets
+                      // the guest leave specific kitchen instructions for this
+                      // line ("no peanuts", "extra spicy") that travel along
+                      // with the OrderItem.notes field.
+                      if (canOrder)
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
+                          sliver: SliverToBoxAdapter(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (item.modifiers.isEmpty) const Divider(),
+                                if (item.modifiers.isEmpty)
+                                  const SizedBox(height: 16),
+                                Text(
+                                  _localizationService.translate(
+                                      'special_instructions',
+                                      fallback: 'Special instructions'),
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xFF1A1A2E),
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: notesController,
+                                  maxLines: 3,
+                                  minLines: 2,
+                                  maxLength: 240,
+                                  decoration: InputDecoration(
+                                    hintText: _localizationService.translate(
+                                        'item_notes_placeholder',
+                                        fallback:
+                                            'e.g. no peanuts, extra spicy'),
+                                    hintStyle: TextStyle(
+                                      color: Colors.grey[500],
+                                      fontSize: 14,
+                                    ),
+                                    filled: true,
+                                    fillColor: const Color(0xFFF8F9FA),
+                                    contentPadding: const EdgeInsets.all(14),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      borderSide: BorderSide.none,
+                                    ),
+                                    counterText: '',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       if (item.modifiers.isNotEmpty)
                         SliverPadding(
                           padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -1263,48 +1879,53 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
                     ],
                   ),
                 ),
-                Container(
-                  padding: const EdgeInsets.all(24),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withOpacity(0.05),
-                        blurRadius: 10,
-                        offset: const Offset(0, -5),
-                      ),
-                    ],
-                  ),
-                  child: SafeArea(
-                    child: ElevatedButton(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        _addToCart(item, selectedModifiers);
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF06A77D),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
+                if (canOrder)
+                  Container(
+                    padding: const EdgeInsets.all(24),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.05),
+                          blurRadius: 10,
+                          offset: const Offset(0, -5),
                         ),
-                        elevation: 0,
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Icon(Icons.add_shopping_cart),
-                          const SizedBox(width: 8),
-                          Text(
-                            _localizationService.translate('add_to_cart'),
-                            style: const TextStyle(
-                                fontSize: 18, fontWeight: FontWeight.bold),
+                      ],
+                    ),
+                    child: SafeArea(
+                      child: ElevatedButton(
+                        onPressed: () {
+                          Navigator.pop(context);
+                          _addToCart(
+                            item,
+                            selectedModifiers,
+                            notes: notesController.text.trim(),
+                          );
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF06A77D),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
                           ),
-                        ],
+                          elevation: 0,
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(Icons.add_shopping_cart),
+                            const SizedBox(width: 8),
+                            Text(
+                              _localizationService.translate('add_to_cart'),
+                              style: const TextStyle(
+                                  fontSize: 18, fontWeight: FontWeight.bold),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
               ],
             ),
           );
@@ -1314,14 +1935,44 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
   }
 }
 
+// SliverPersistentHeader delegate for the sticky chip rail at the top of
+// the menu. Just hosts any child at a fixed height so the chip row pins
+// under the app bar as the guest scrolls.
+class _PinnedChipsDelegate extends SliverPersistentHeaderDelegate {
+  _PinnedChipsDelegate({required this.child, required this.height});
+
+  final Widget child;
+  final double height;
+
+  @override
+  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
+    return SizedBox.expand(child: child);
+  }
+
+  @override
+  double get maxExtent => height;
+
+  @override
+  double get minExtent => height;
+
+  @override
+  bool shouldRebuild(covariant _PinnedChipsDelegate oldDelegate) {
+    return child != oldDelegate.child || height != oldDelegate.height;
+  }
+}
+
 class CartItem {
   final MenuItem item;
   int quantity;
   final Map<int, int> selectedModifiers;
+  // Free-text instruction for the kitchen — e.g. "no onions", "extra spicy".
+  // Persisted alongside quantity and modifiers; sent through as OrderItem.notes.
+  String notes;
 
   CartItem({
     required this.item,
     required this.quantity,
     required this.selectedModifiers,
+    this.notes = '',
   });
 }

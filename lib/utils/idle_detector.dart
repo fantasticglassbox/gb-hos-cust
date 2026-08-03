@@ -2,6 +2,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:gb_hos_cust/screens/ads_screen.dart';
 
+/// Wraps the entire app and pushes the guest back to [AdsScreen] when there
+/// has been no pointer input for [timeout].
+///
+/// Mount this once at the [MaterialApp.builder] level (not per-screen) so a
+/// single [Listener] sits above the Navigator and receives pointer events for
+/// *every* route — pushed pages, modal bottom sheets, dialogs. The old
+/// per-screen wrapper missed inputs on routes pushed above it, which is why
+/// browsing the menu / configuring the cart would still time out at 1 minute.
 class IdleDetector extends StatefulWidget {
   final Widget child;
   final Duration timeout;
@@ -11,6 +19,16 @@ class IdleDetector extends StatefulWidget {
     required this.child,
     this.timeout = const Duration(minutes: 2),
   });
+
+  // AdsScreen toggles this in initState/dispose so the timer doesn't keep
+  // re-pushing AdsScreen on top of itself once we're already there.
+  static bool _suppressed = false;
+  static void suppress() => _suppressed = true;
+  static void release() => _suppressed = false;
+
+  // Plumbed into MaterialApp.navigatorKey so the timer callback can navigate
+  // without a page-specific BuildContext. Public so main.dart can wire it.
+  static final navigatorKey = GlobalKey<NavigatorState>();
 
   @override
   State<IdleDetector> createState() => _IdleDetectorState();
@@ -37,19 +55,11 @@ class _IdleDetectorState extends State<IdleDetector> {
   }
 
   void _onTimeout() {
-    // Check if we are already on AdsScreen to avoid duplicate pushes
-    // This is a bit tricky without a proper navigator key, but usually pushing 
-    // a replacement or checking route name works.
-    // For simplicity, we just push replacement to AdsScreen.
-    
-    // We need to check if the current route is NOT AdsScreen.
-    // Since we don't have easy access to route stack here without context-aware nav key,
-    // we rely on the fact that AdsScreen itself won't be wrapped in this detector 
-    // OR we just push it.
-    
-    Navigator.of(context).pushAndRemoveUntil(
+    if (IdleDetector._suppressed) return;
+    final nav = IdleDetector.navigatorKey.currentState ?? Navigator.of(context);
+    nav.pushAndRemoveUntil(
       MaterialPageRoute(builder: (context) => const AdsScreen()),
-      (route) => false, // Remove all previous routes so back button doesn't work
+      (route) => false, // wipe history so back button doesn't return
     );
   }
 

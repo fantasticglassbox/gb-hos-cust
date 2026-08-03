@@ -11,6 +11,8 @@ class Service {
   final int id;
   final String name;
   final String type;
+  final int sortOrder;
+  final int allowOrder;
   final double price;
   final String description;
   final String imageUrl;
@@ -20,6 +22,8 @@ class Service {
     required this.id,
     required this.name,
     required this.type,
+    required this.sortOrder,
+    required this.allowOrder,
     required this.price,
     required this.description,
     required this.imageUrl,
@@ -35,6 +39,12 @@ class Service {
       id: json['ID'],
       name: json['name'],
       type: json['type'],
+      sortOrder: json['sort_order'] is num
+          ? (json['sort_order'] as num).toInt()
+          : int.tryParse(json['sort_order']?.toString() ?? '') ?? 0,
+      allowOrder: json['allow_order'] is num
+          ? (json['allow_order'] as num).toInt()
+          : int.tryParse(json['allow_order']?.toString() ?? '') ?? 1,
       price: json['price'].toDouble(),
       description: json['description'],
       imageUrl: json['image_url'],
@@ -88,6 +98,9 @@ class MenuItem {
   final String description;
   final double price;
   final String imageUrl;
+  // Surfaces the item in the customer "Featured" carousel at the top of the
+  // service menu. Toggled by hotel admins.
+  final bool isFeatured;
   final List<MenuModifier> modifiers;
 
   MenuItem({
@@ -97,6 +110,7 @@ class MenuItem {
     required this.price,
     required this.imageUrl,
     required this.modifiers,
+    this.isFeatured = false,
   });
 
   factory MenuItem.fromJson(Map<String, dynamic> json) {
@@ -110,6 +124,7 @@ class MenuItem {
       description: json['description'],
       price: json['price'].toDouble(),
       imageUrl: json['image_url'] ?? '',
+      isFeatured: json['is_featured'] == true,
       modifiers: modifiersList,
     );
   }
@@ -168,6 +183,9 @@ class Order {
   final String status;
   final DateTime createdAt;
   final List<OrderItem> items;
+  // Order-wide note from the guest (e.g. "leave at the door, knock twice").
+  // Empty string when none.
+  final String notes;
 
   Order({
     required this.id,
@@ -178,6 +196,7 @@ class Order {
     required this.status,
     required this.createdAt,
     required this.items,
+    this.notes = '',
   });
 
   factory Order.fromJson(Map<String, dynamic> json) {
@@ -203,13 +222,13 @@ class Order {
     // DateTime.parse() will handle the timezone and convert to local time automatically
     DateTime createdAt;
     String? dateString;
-    
+
     if (json['CreatedAt'] != null) {
       dateString = json['CreatedAt'].toString();
     } else if (json['created_at'] != null) {
       dateString = json['created_at'].toString();
     }
-    
+
     if (dateString != null && dateString.isNotEmpty) {
       try {
         // Parse the date string - DateTime.parse handles ISO 8601 with timezone
@@ -219,10 +238,10 @@ class Order {
         if (normalizedDate.contains(' ') && !normalizedDate.contains('T')) {
           normalizedDate = normalizedDate.replaceFirst(' ', 'T');
         }
-        
+
         // Parse the date - this will automatically handle timezone conversion
         final parsed = DateTime.parse(normalizedDate);
-        
+
         // If the parsed date is already in local timezone, use it as-is
         // Otherwise, convert to local time
         if (parsed.isUtc) {
@@ -256,6 +275,7 @@ class Order {
       status: json['status'] ?? 'pending',
       createdAt: createdAt,
       items: orderItems,
+      notes: (json['notes'] ?? '').toString(),
     );
   }
 }
@@ -410,7 +430,15 @@ class ApiService {
 
     if (response.statusCode == 200) {
       List<dynamic> body = jsonDecode(response.body);
-      return body.map((dynamic item) => Service.fromJson(item)).toList();
+      final services =
+          body.map((dynamic item) => Service.fromJson(item)).toList();
+      // Enforce deterministic order in app: position first, then ID.
+      services.sort((a, b) {
+        final byOrder = a.sortOrder.compareTo(b.sortOrder);
+        if (byOrder != 0) return byOrder;
+        return a.id.compareTo(b.id);
+      });
+      return services;
     } else {
       throw Exception('Failed to load services');
     }
@@ -469,6 +497,7 @@ class ApiService {
   static Future<void> createOrderBatch({
     required double totalAmount,
     required List<Map<String, dynamic>> items,
+    String orderNotes = '',
   }) async {
     final hotelId = await StorageService.getHotelId();
     final roomNumber = await StorageService.getRoomNumber();
@@ -539,6 +568,7 @@ class ApiService {
         'check_in_id': checkInId,
         'total_amount': totalAmount,
         'status': 'pending',
+        if (orderNotes.trim().isNotEmpty) 'notes': orderNotes.trim(),
         'items': items,
       };
       debugInfo.writeln('Request Body: ${jsonEncode(requestBody)}');
@@ -805,7 +835,14 @@ class ApiService {
 
   // --- Chat ---
 
-  static Future<Map<String, dynamic>> createOrGetChat(int roomId) async {
+  /// Creates or fetches the chat thread for the given room and target.
+  /// `target` is 'reception' (default — always allowed) or 'restaurant'
+  /// (requires an active order on the current check-in; server returns 403
+  /// otherwise).
+  static Future<Map<String, dynamic>> createOrGetChat(
+    int roomId, {
+    String target = 'reception',
+  }) async {
     final checkInId = await StorageService.getCheckInId();
 
     final response = await http.post(
@@ -813,6 +850,7 @@ class ApiService {
       headers: await _getHeaders(),
       body: jsonEncode({
         'room_id': roomId,
+        'target': target,
         if (checkInId != null) 'check_in_id': checkInId,
       }),
     );

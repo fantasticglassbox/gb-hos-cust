@@ -51,13 +51,45 @@ class LocalizationService {
     }
   }
 
+  /// Canary keys that must be present in a usable localization payload.
+  /// When the cached blob is missing any of these we treat it as stale and
+  /// fall through to a fresh API fetch — this lets us roll out new strings
+  /// (greeting, chat picker, call sheet, etc.) without forcing every device
+  /// to clear app data.
+  static const List<String> _canaryKeys = [
+    'good_morning',
+    'start_a_chat',
+    'make_a_call',
+  ];
+
+  bool _cacheIsFresh(String localizationJson) {
+    try {
+      final parsed = jsonDecode(localizationJson);
+      if (parsed is! Map) return false;
+      // Look at any language bucket — if even one language has all canaries
+      // we can keep using the cache.
+      for (final lang in parsed.values) {
+        if (lang is Map &&
+            _canaryKeys.every((k) => lang.containsKey(k))) {
+          return true;
+        }
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Load localization from hotel setting
   Future<void> loadLocalization() async {
     try {
       // Try to get from cache first
       final cachedSetting = await StorageService.getCachedHotelSetting();
-      if (cachedSetting != null && cachedSetting['localization'] != null) {
-        _parseLocalization(cachedSetting['localization'] as String);
+      final cachedJson = cachedSetting?['localization'] as String?;
+      if (cachedSetting != null &&
+          cachedJson != null &&
+          _cacheIsFresh(cachedJson)) {
+        _parseLocalization(cachedJson);
         // Also check for default_lang in cached setting
         if (cachedSetting['default_lang'] != null) {
           final defaultLang = cachedSetting['default_lang'] as String;
@@ -73,7 +105,8 @@ class LocalizationService {
         return;
       }
 
-      // If not in cache, fetch from API
+      // Stale or missing cache → fall through to a live API fetch so the new
+      // strings are picked up on next launch.
       final hotelSetting = await ApiService.getHotelSetting();
       if (hotelSetting != null) {
         if (hotelSetting.localization != null &&
@@ -146,9 +179,12 @@ class LocalizationService {
     }
   }
 
-  /// Get translated string for a key
-  /// Falls back to key if translation not found
-  String translate(String key, {Map<String, String>? params}) {
+  /// Get translated string for a key.
+  /// Resolution order: current language → English → optional `fallback` →
+  /// raw key. Pass `fallback` to keep the UI readable when a hotel hasn't
+  /// added a translation for a new string yet.
+  String translate(String key,
+      {Map<String, String>? params, String? fallback}) {
     final langTranslations = _translations[_currentLanguage] ?? {};
     String? translation = langTranslations[key];
 
@@ -157,12 +193,13 @@ class LocalizationService {
       translation = _translations['EN']?[key];
     }
 
-    // Fallback to key itself if no translation found
-    translation ??= key;
+    // Fallback to caller-provided default, then the key itself. After this
+    // line `translation` is guaranteed non-null.
+    final resolved = translation ?? fallback ?? key;
 
     // Replace parameters if provided
-    if (params != null && translation != null) {
-      String result = translation!;
+    if (params != null) {
+      String result = resolved;
       params.forEach((paramKey, paramValue) {
         // Replace {$paramKey} format (e.g., {$number}, {$count})
         // Build pattern correctly: for paramKey='number', we want to match '{$number}'
@@ -173,11 +210,10 @@ class LocalizationService {
         final patternWithoutDollar = '{$paramKey}';
         result = result.replaceAll(patternWithoutDollar, paramValue);
       });
-      translation = result;
+      return result;
     }
 
-    // Ensure we always return a non-null String
-    return translation ?? key;
+    return resolved;
   }
 
   /// Get all available languages

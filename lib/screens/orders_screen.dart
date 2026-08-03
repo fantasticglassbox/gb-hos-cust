@@ -167,6 +167,11 @@ class _OrdersScreenState extends State<OrdersScreen> {
       appBar: AppBar(
         elevation: 0,
         backgroundColor: _navy,
+        // Material 3 defaults an AppBar's foreground to ColorScheme.onSurface
+        // (dark), which the app never overrides in its theme. With a navy
+        // background and only iconTheme set to white, the title rendered dark
+        // navy on navy. foregroundColor covers title and icons together.
+        foregroundColor: Colors.white,
         title: Text(
           _localizationService.translate('my_orders'),
           style: const TextStyle(
@@ -174,7 +179,6 @@ class _OrdersScreenState extends State<OrdersScreen> {
             letterSpacing: 0.3,
           ),
         ),
-        iconTheme: const IconThemeData(color: Colors.white),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
@@ -452,6 +456,38 @@ class _OrdersScreenState extends State<OrdersScreen> {
                   ],
                 ),
               ),
+              if (order.notes.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 4, 18, 0),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF8E1),
+                      border: Border.all(color: const Color(0xFFFFE0A6)),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.sticky_note_2_outlined,
+                            size: 16, color: Color(0xFFB45309)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            order.notes,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Color(0xFF8A5500),
+                              fontStyle: FontStyle.italic,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               const SizedBox(height: 6),
               Padding(
                 padding: const EdgeInsets.fromLTRB(18, 10, 18, 16),
@@ -837,6 +873,53 @@ class _OrdersScreenState extends State<OrdersScreen> {
               ),
             ),
             const Divider(height: 1),
+            if (order.notes.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF8E1),
+                    border: Border.all(color: const Color(0xFFFFE0A6)),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.sticky_note_2_outlined,
+                          size: 18, color: Color(0xFFB45309)),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _localizationService.translate('order_notes',
+                                  fallback: 'Order notes'),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF8A5500),
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              order.notes,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                color: Color(0xFF8A5500),
+                                fontStyle: FontStyle.italic,
+                                height: 1.4,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             Expanded(
               child: ListView.builder(
                 padding: const EdgeInsets.all(24),

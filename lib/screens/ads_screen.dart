@@ -9,6 +9,7 @@ import 'package:gb_hos_cust/services/video_cache_service.dart';
 import 'package:gb_hos_cust/screens/home_screen.dart';
 import 'package:gb_hos_cust/components/video_ad_player.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:gb_hos_cust/utils/idle_detector.dart';
 
 class AdsScreen extends StatefulWidget {
   const AdsScreen({super.key});
@@ -37,6 +38,9 @@ class _AdsScreenState extends State<AdsScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // While ads are showing we don't want the idle timer to fire and re-push
+    // AdsScreen on top of itself.
+    IdleDetector.suppress();
     _checkActiveCheckIn();
     _fetchAds();
     _listenForCheckIn();
@@ -56,6 +60,7 @@ class _AdsScreenState extends State<AdsScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    IdleDetector.release();
     _carouselTimer?.cancel();
     _pageController.dispose();
     _checkInSubscription?.cancel();

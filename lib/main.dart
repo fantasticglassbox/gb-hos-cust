@@ -10,6 +10,7 @@ import 'package:gb_hos_cust/services/api_service.dart';
 import 'package:gb_hos_cust/services/storage_service.dart';
 import 'package:gb_hos_cust/services/localization_service.dart';
 import 'package:gb_hos_cust/utils/display_size_helper.dart';
+import 'package:gb_hos_cust/utils/idle_detector.dart';
 
 // Handle background messages (must be top-level function)
 @pragma('vm:entry-point')
@@ -105,6 +106,12 @@ class MyApp extends StatelessWidget {
         useMaterial3: true,
       ),
       debugShowCheckedModeBanner: false,
+      // Single navigator key so the idle detector can navigate without a
+      // page-specific BuildContext.
+      navigatorKey: IdleDetector.navigatorKey,
+      // Wrap the whole Navigator (every route + modal sheets) in the idle
+      // detector so pointer input on any screen resets the timer.
+      builder: (context, child) => IdleDetector(child: child ?? const SizedBox.shrink()),
       home: const StartupScreen(),
     );
   }

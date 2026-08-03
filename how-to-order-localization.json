@@ -1,0 +1,24 @@
+{
+  "_comment": "New localization keys for the 'How to order' guide. Merge these into Admin > Hotel Settings > localization for each hotel. {$button}, {$placeOrder} and {$confirm} are filled in at runtime with that hotel's own add_to_cart / place_order / confirm_order strings, so the steps always name the buttons exactly as the guest sees them - do not hard-code button names here. confirm_order was missing from every language and is included because step 3 quotes it.",
+  "EN": {
+    "how_to_order_title": "How to order",
+    "how_to_order_step1": "Tap the food you want.",
+    "how_to_order_step2": "Tap the green \"{$button}\" button.",
+    "how_to_order_step3": "Tap \"{$placeOrder}\" at the bottom, then \"{$confirm}\".",
+    "confirm_order": "Confirm order"
+  },
+  "ID": {
+    "how_to_order_title": "Cara memesan",
+    "how_to_order_step1": "Ketuk makanan yang Anda inginkan.",
+    "how_to_order_step2": "Ketuk tombol hijau \"{$button}\".",
+    "how_to_order_step3": "Ketuk \"{$placeOrder}\" di bagian bawah, lalu ketuk \"{$confirm}\".",
+    "confirm_order": "Konfirmasi Pesanan"
+  },
+  "ZH": {
+    "how_to_order_title": "如何点餐",
+    "how_to_order_step1": "点击您想要的食物。",
+    "how_to_order_step2": "点击绿色的“{$button}”按钮。",
+    "how_to_order_step3": "点击底部的“{$placeOrder}”，然后点击“{$confirm}”。",
+    "confirm_order": "确认订单"
+  }
+}

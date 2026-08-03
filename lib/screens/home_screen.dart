@@ -4,9 +4,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:gb_hos_cust/components/how_to_order_guide.dart';
 import 'package:gb_hos_cust/services/api_service.dart';
 import 'package:gb_hos_cust/services/notification_service.dart';
-import 'package:gb_hos_cust/utils/idle_detector.dart';
 import 'package:gb_hos_cust/screens/ads_screen.dart';
 import 'package:gb_hos_cust/screens/chat_screen.dart';
 import 'package:gb_hos_cust/screens/service_detail_screen.dart';
@@ -36,11 +36,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String _defaultLayout = 'list';
   int _noItemSection = 2;
   List<CallExtension>? _callExtensions;
-  static const int _curatedServicesMax = 3;
 
-  // Default icon and color for call extensions
+  // Default icon for call-extension rows. The accent colour now matches the
+  // dock's red phone button so both share one visual identity.
   static const IconData _defaultCallIcon = Icons.phone;
-  static const Color _defaultCallColor = Color(0xFF4A90E2);
 
   // Display size helper for accessibility
   final _displaySize = DisplaySizeHelper();
@@ -48,6 +47,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   // Localization service
   final _localizationService = LocalizationService();
+
+  // Restaurant chat is only visible to the guest while at least one of their
+  // orders is still in flight (pending / confirmed / in_progress). The flag is
+  // refreshed on app resume, on every order-status push, and on a slow timer
+  // as a belt-and-suspenders fallback for the "just placed an order" case.
+  bool _hasActiveOrder = false;
+  Timer? _orderPollTimer;
 
   // In-app notification state
   final _notificationService = NotificationService();
@@ -82,6 +88,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _listenForOrderStatusUpdates();
     _listenForCheckIn();
     _listenForCheckOut();
+    _refreshActiveOrderFlag();
+    // Belt-and-suspenders refresh for the "guest just placed an order" case,
+    // since the customer app doesn't get a push for their own order creation.
+    _orderPollTimer = Timer.periodic(
+      const Duration(seconds: 60),
+      (_) => _refreshActiveOrderFlag(),
+    );
   }
 
   @override
@@ -91,8 +104,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _checkInSubscription?.cancel();
     _checkOutSubscription?.cancel();
     _notificationTimer?.cancel();
+    _orderPollTimer?.cancel();
     _audioPlayer.dispose();
     super.dispose();
+  }
+
+  Future<void> _refreshActiveOrderFlag() async {
+    try {
+      final orders = await ApiService.getOrders();
+      const openStatuses = {'pending', 'confirmed', 'in_progress'};
+      final hasActive =
+          orders.any((o) => openStatuses.contains(o.status.toLowerCase()));
+      if (mounted && hasActive != _hasActiveOrder) {
+        setState(() => _hasActiveOrder = hasActive);
+      }
+    } catch (_) {
+      // Network blip — leave the previous flag in place; the next tick retries.
+    }
   }
 
   @override
@@ -109,6 +137,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _checkStatusOnResume() async {
     // Sync from server to get latest status (handles background notifications)
     await _notificationService.syncCheckInStatus();
+    _refreshActiveOrderFlag();
 
     // Check if still checked in
     final hasCheckIn = await StorageService.hasActiveCheckIn();
@@ -128,6 +157,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _orderStatusSubscription =
         _notificationService.onOrderStatus.listen((data) {
       _showOrderStatusNotification(data);
+      // A status push usually means an order moved into/out of the "active"
+      // window, so re-check whether the Restaurant chat should be visible.
+      _refreshActiveOrderFlag();
     });
   }
 
@@ -430,9 +462,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final hasBackgroundImage =
         _appBackgroundImage != null && _appBackgroundImage!.isNotEmpty;
 
-    return IdleDetector(
-      timeout: const Duration(minutes: 1),
-      child: Scaffold(
+    // Idle-back-to-ads behaviour is provided globally by the IdleDetector in
+    // MaterialApp.builder so pushed routes (menu / modal sheets) reset the
+    // timer too — wrapping per-screen here would miss those pointer events.
+    return Scaffold(
         backgroundColor:
             hasBackgroundImage ? Colors.transparent : const Color(0xFFF5F7FB),
         body: Stack(
@@ -544,39 +577,244 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _buildInAppNotification(),
           ],
         ),
+      );
+  }
+
+  Widget _buildHero(BuildContext context) {
+    // Floating welcome card: rounded on every side, soft shadow beneath,
+    // sits *inside* the screen with margin so the screen background frames
+    // it. Replaces the previous full-bleed navy slab — feels like a
+    // greeting note instead of a banking-app top bar.
+    final tod = _timeOfDay();
+    return SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
+        child: Container(
+          decoration: BoxDecoration(
+            // Near-white surface with the faintest warm tint so the card
+            // belongs to the same family as the white service cards and
+            // bottom dock below it. The warmth comes from accents (icon
+            // tile, halo shadow, time-of-day glyph) rather than from the
+            // surface fighting the rest of the palette.
+            color: const Color(0xFFFBF9F4),
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: const Color(0xFFEFE9DD), width: 1),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFF1A1A2E).withOpacity(0.06),
+                blurRadius: 22,
+                offset: const Offset(0, 8),
+              ),
+              BoxShadow(
+                color: tod.glow.withOpacity(0.10),
+                blurRadius: 26,
+                spreadRadius: -6,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          padding: const EdgeInsets.fromLTRB(18, 16, 14, 16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // Time-of-day icon + greeting + room caption now live in
+                    // a single column. Room number is no longer in a chip box
+                    // — it sits as a soft second line under the greeting so
+                    // the card reads as one warm sentence instead of two
+                    // stacked widgets.
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: tod.glow.withOpacity(0.18),
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                          child: Icon(tod.icon,
+                              color: tod.glow, size: 19),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _greetingForNow(),
+                                style: const TextStyle(
+                                  color: Color(0xFF1A1A2E),
+                                  fontSize: 19,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.2,
+                                  height: 1.1,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                _roomLine(),
+                                style: TextStyle(
+                                  color: const Color(0xFF1A1A2E)
+                                      .withOpacity(0.62),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: 0.2,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              // GH avatar dropped — the tablet lives in a specific hotel room
+              // so it's pure decoration. Right side keeps only the language
+              // pill, which gives the card breathing room and pulls focus
+              // back to the greeting on the left.
+              _buildLanguageSelectorLight(),
+            ],
+          ),
+        ),
       ),
     );
   }
 
-  Widget _buildHero(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF0C1D36), Color(0xFF0E3A6A)],
+  // Returns the soft "Kamar 103" caption that sits beneath the greeting on
+  // the welcome card. Plain text, no chip — the previous boxed chip made the
+  // card feel like a form. Falls back to the localised "Room unknown" copy
+  // when check-in hasn't supplied the room number yet.
+  String _roomLine() {
+    if (_roomNumber == null) {
+      return _localizationService.translate('room_unknown', fallback: 'Room');
+    }
+    return _localizationService
+        .translate('room_number', params: {'number': _roomNumber!});
+  }
+
+  // Light-surface version of the language picker. Calls back into the same
+  // dialog as the dark variant so language switching keeps working.
+  Widget _buildLanguageSelectorLight() {
+    return InkWell(
+      onTap: () => _showLanguageDialog(context),
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1A1A2E).withOpacity(0.05),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: const Color(0xFFE5DFD2)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.language,
+                color: Color(0xFF1A1A2E), size: 16),
+            const SizedBox(width: 6),
+            Text(
+              _localizationService.currentLanguage,
+              style: const TextStyle(
+                color: Color(0xFF1A1A2E),
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
         ),
       ),
-      child: SafeArea(
-        bottom: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              _buildRoomChip(),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _buildLanguageSelector(),
-                  const SizedBox(width: 12),
-                  _buildHotelLogo(),
-                ],
-              ),
-            ],
-          ),
+    );
+  }
+
+  // Bundles the visual cues that change with the hour: which icon to show
+  // next to the greeting, its tint, and the colour of the radial glow behind
+  // the header. Keeps the four daypart branches in one place.
+  ({IconData icon, Color iconColor, Color glow}) _timeOfDay() {
+    final h = DateTime.now().hour;
+    if (h < 11) {
+      return (
+        icon: Icons.wb_sunny_outlined,
+        iconColor: const Color(0xFFFFD37A),
+        glow: const Color(0xFFFFB347),
+      );
+    } else if (h < 15) {
+      return (
+        icon: Icons.wb_sunny_rounded,
+        iconColor: const Color(0xFFFFE36A),
+        glow: const Color(0xFFFFC23B),
+      );
+    } else if (h < 18) {
+      return (
+        icon: Icons.wb_twilight,
+        iconColor: const Color(0xFFFFB370),
+        glow: const Color(0xFFE07A23),
+      );
+    }
+    return (
+      icon: Icons.nightlight_round,
+      iconColor: const Color(0xFFCCE0FF),
+      glow: const Color(0xFF6B83FF),
+    );
+  }
+
+  // _greetingForNow returns a localised time-of-day salutation. Keys carry
+  // English fallbacks so a hotel without translations still gets sensible
+  // copy; ID/ZH ought to be added via the localization patch.
+  String _greetingForNow() {
+    final h = DateTime.now().hour;
+    String key;
+    String fallback;
+    if (h < 11) {
+      key = 'good_morning';
+      fallback = 'Good morning';
+    } else if (h < 15) {
+      key = 'good_afternoon';
+      fallback = 'Good afternoon';
+    } else if (h < 18) {
+      key = 'good_evening_early';
+      fallback = 'Good evening';
+    } else {
+      key = 'good_night';
+      fallback = 'Good evening';
+    }
+    return _localizationService.translate(key, fallback: fallback);
+  }
+
+  // Avatar-only variant of the hotel logo — no name text, so it cannot
+  // overflow. Drops in next to the language selector on the right.
+  Widget _buildHotelAvatar() {
+    final hasImage = (_hotel?.imageUrl ?? '').isNotEmpty;
+    final name = _hotel?.name ?? 'Hotel';
+    return Container(
+      width: 40,
+      height: 40,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: const LinearGradient(
+          colors: [Color(0xFF15C2D5), Color(0xFF0E3A6A)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
         ),
+        border: Border.all(color: Colors.white.withOpacity(0.18), width: 1.2),
+      ),
+      child: ClipOval(
+        child: hasImage
+            ? CachedNetworkImage(
+                imageUrl: _hotel!.imageUrl!,
+                fit: BoxFit.cover,
+                errorWidget: (context, url, error) => _buildLogoFallback(name),
+              )
+            : _buildLogoFallback(name),
       ),
     );
   }
@@ -595,85 +833,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               colors: [Color(0xFF0C1D36), Color(0xFF0E3A6A)],
             ),
           ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildRoomChip() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.16),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withOpacity(0.3)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.hotel, color: Colors.white, size: 18),
-          const SizedBox(width: 8),
-          Text(
-            _roomNumber != null
-                ? _localizationService
-                    .translate('room_number', params: {'number': _roomNumber!})
-                : _localizationService.translate('room_unknown'),
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.5,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildHotelLogo() {
-    final hasImage = (_hotel?.imageUrl ?? '').isNotEmpty;
-    final name = _hotel?.name ?? 'Hotel';
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        color: Colors.white.withOpacity(0.1),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: const BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: LinearGradient(
-                  colors: [Color(0xFF15C2D5), Color(0xFF0E3A6A)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-              ),
-              child: ClipOval(
-                child: hasImage
-                    ? CachedNetworkImage(
-                        imageUrl: _hotel!.imageUrl!,
-                        fit: BoxFit.cover,
-                        errorWidget: (context, url, error) =>
-                            _buildLogoFallback(name),
-                      )
-                    : _buildLogoFallback(name),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Text(
-              name,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.4,
-              ),
-            ),
-          ],
         ),
       ),
     );
@@ -698,49 +857,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             fontWeight: FontWeight.bold,
             fontSize: 16,
           ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildLanguageSelector() {
-    final currentLang = _localizationService.currentLanguage;
-    String displayText;
-    switch (currentLang) {
-      case 'ID':
-        displayText = 'ID';
-        break;
-      case 'ZH':
-        displayText = '中文';
-        break;
-      default:
-        displayText = 'EN';
-    }
-
-    return GestureDetector(
-      onTap: () => _showLanguageDialog(context),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.16),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: Colors.white.withOpacity(0.3)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.language, color: Colors.white, size: 18),
-            const SizedBox(width: 6),
-            Text(
-              displayText,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.5,
-              ),
-            ),
-          ],
         ),
       ),
     );
@@ -992,7 +1108,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           future: StorageService.getDefaultLayout(),
           builder: (context, layoutSnapshot) {
             final layout = layoutSnapshot.data ?? 'list';
-            final curated = services.take(_curatedServicesMax).toList();
+            final curated = services;
 
             if (layout == 'list') {
               // List layout: Single column, top-down
@@ -1491,7 +1607,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _openServiceDetail(Service service) {
+  Future<void> _openServiceDetail(Service service) async {
+    // Guests were arriving at the menu without realising it was something you
+    // could order from, so the first time each guest opens an orderable menu
+    // we explain the three steps on the way in — while they are still asking
+    // "what do I do here?" rather than after they have given up. Shown once
+    // per check-in; the menu's "?" button brings it back on demand.
+    if (service.allowOrder == 1 && !await StorageService.hasSeenOrderGuide()) {
+      if (!mounted) return;
+      await StorageService.markOrderGuideSeen();
+      if (!mounted) return;
+      await HowToOrderGuide.show(context);
+    }
+    if (!mounted) return;
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -1784,18 +1912,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 color: const Color(0xFFE63946),
                 onTap: () => _showCallDialog(context),
               ),
+              // Single Chat dock button. Tapping it opens a follow-up sheet
+              // letting the guest pick Reception or Restaurant. Restaurant is
+              // only enabled while they have an active order — keeps the home
+              // dock at a consistent 3 icons regardless of order state.
               _buildDockButton(
                 icon: Icons.chat_bubble_outline,
                 label: _localizationService.translate('chat'),
                 color: const Color(0xFF06A77D),
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const ChatScreen(),
-                    ),
-                  );
-                },
+                onTap: () => _showChatTargetSheet(context),
               ),
               _buildDockButton(
                 icon: Icons.shopping_bag_outlined,
@@ -1810,6 +1935,205 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   );
                 },
               ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // Bottom-sheet picker shown when the Chat dock button is tapped. Lets the
+  // guest choose Reception (always available) or Restaurant (only enabled
+  // when they have an active order; the backend gates it either way).
+  void _showChatTargetSheet(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        final restaurantEnabled = _hasActiveOrder;
+        return SafeArea(
+          top: false,
+          child: Container(
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+            ),
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    margin: const EdgeInsets.only(bottom: 16),
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.grey[300],
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Text(
+                  _localizationService.translate('start_a_chat',
+                      fallback: 'How can we help?'),
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF1A1A2E),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _localizationService.translate('chat_target_subtitle',
+                      fallback:
+                          'Pick a team and we’ll message you back in a moment.'),
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: Colors.grey[600],
+                    height: 1.35,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                _buildChatTargetOption(
+                  context: sheetContext,
+                  icon: Icons.support_agent,
+                  accent: const Color(0xFF06A77D),
+                  title: _localizationService.translate('reception',
+                      fallback: 'Reception'),
+                  subtitle: _localizationService.translate('reception_subtitle',
+                      fallback: 'Front desk — rooms, requests, general help'),
+                  enabled: true,
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) =>
+                            const ChatScreen(target: 'reception'),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 12),
+                _buildChatTargetOption(
+                  context: sheetContext,
+                  icon: Icons.restaurant_menu,
+                  accent: const Color(0xFFE07A23),
+                  title: _localizationService.translate('restaurant',
+                      fallback: 'Restaurant'),
+                  subtitle: restaurantEnabled
+                      ? _localizationService.translate(
+                          'restaurant_subtitle_active',
+                          fallback: 'Kitchen team — questions about your order')
+                      : _localizationService.translate(
+                          'restaurant_subtitle_locked',
+                          fallback:
+                              'Available after you place an order'),
+                  enabled: restaurantEnabled,
+                  onTap: restaurantEnabled
+                      ? () {
+                          Navigator.pop(sheetContext);
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) =>
+                                  const ChatScreen(target: 'restaurant'),
+                            ),
+                          );
+                        }
+                      : null,
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildChatTargetOption({
+    required BuildContext context,
+    required IconData icon,
+    required Color accent,
+    required String title,
+    required String subtitle,
+    required bool enabled,
+    required VoidCallback? onTap,
+  }) {
+    final disabled = !enabled;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Ink(
+          decoration: BoxDecoration(
+            color: disabled ? const Color(0xFFF3F4F6) : Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: disabled
+                  ? const Color(0xFFE5E7EB)
+                  : accent.withOpacity(0.30),
+              width: 1.2,
+            ),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: disabled
+                      ? const Color(0xFFE5E7EB)
+                      : accent.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(icon,
+                    color: disabled ? Colors.grey[500] : accent, size: 24),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          title,
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: disabled
+                                ? Colors.grey[600]
+                                : const Color(0xFF1A1A2E),
+                          ),
+                        ),
+                        if (disabled) ...[
+                          const SizedBox(width: 8),
+                          Icon(Icons.lock_outline,
+                              size: 14, color: Colors.grey[500]),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.grey[600],
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (!disabled)
+                Icon(Icons.chevron_right_rounded,
+                    color: accent.withOpacity(0.7), size: 22),
             ],
           ),
         ),
@@ -2554,152 +2878,186 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  // Same layout language as _showChatTargetSheet — a rounded bottom sheet
+  // with title, subtitle, and one option-card per call destination. Replaces
+  // the older AlertDialog so both dock buttons (Call / Chat) feel cohesive.
   void _showCallDialog(BuildContext context) {
-    showDialog(
+    final extensions = _callExtensions ?? const [];
+    showModalBottomSheet(
       context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-        ),
-        title: Row(
-          children: [
-            Icon(Icons.phone,
-                color: const Color(0xFFE63946),
-                size: _displaySize.scaleIconSize(28)),
-            SizedBox(width: _displaySize.scaleSpacing(12)),
-            Text(
-              _localizationService.translate('make_a_call'),
-              style: TextStyle(
-                fontSize: _displaySize.scaleFontSize(22),
-                fontWeight: FontWeight.bold,
-              ),
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        return SafeArea(
+          top: false,
+          child: Container(
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
             ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              _localizationService.translate('choose_department_to_call'),
-              style: TextStyle(fontSize: _displaySize.scaleFontSize(16)),
-            ),
-            SizedBox(height: _displaySize.scaleSpacing(20)),
-            if (_callExtensions != null && _callExtensions!.isNotEmpty)
-              ...(_callExtensions!.asMap().entries.map((entry) {
-                final index = entry.key;
-                final extension = entry.value;
-                return Column(
-                  children: [
-                    if (index > 0)
-                      SizedBox(height: _displaySize.scaleSpacing(12)),
-                    _buildCallOption(
-                      context,
-                      icon: _defaultCallIcon,
-                      title: extension.title,
-                      subtitle: extension.subtitle,
-                      extension: extension.extension,
-                      color: _defaultCallColor,
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    margin: const EdgeInsets.only(bottom: 16),
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.grey[300],
+                      borderRadius: BorderRadius.circular(2),
                     ),
-                  ],
-                );
-              }).toList())
-            else
-              // Fallback to default options if no extensions configured
-              Column(
-                children: [
-                  _buildCallOption(
-                    context,
-                    icon: _defaultCallIcon,
-                    title: _localizationService.translate('room_call'),
-                    subtitle: _localizationService.translate('call_from_room'),
-                    extension: '',
-                    color: _defaultCallColor,
                   ),
-                ],
-              ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(
-              _localizationService.translate('cancel'),
-              style: const TextStyle(color: Colors.grey),
+                ),
+                Text(
+                  _localizationService.translate('make_a_call',
+                      fallback: 'How can we help?'),
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF1A1A2E),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _localizationService.translate('choose_department_to_call',
+                      fallback:
+                          'Tap who you’d like to speak with and we’ll connect you right away.'),
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: Colors.grey[600],
+                    height: 1.35,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                // Each configured extension is one option card. If the hotel
+                // hasn't configured any, fall back to a single Room Call entry
+                // so the action remains accessible.
+                // Align the in-sheet accent with the red phone icon on the
+                // home dock so tapping Call → sheet feels like one continuous
+                // surface instead of switching colour worlds.
+                if (extensions.isEmpty)
+                  _buildCallTargetOption(
+                    context: sheetContext,
+                    icon: Icons.support_agent,
+                    accent: const Color(0xFFE63946),
+                    title: _localizationService.translate('room_call',
+                        fallback: 'Front desk'),
+                    subtitle: _localizationService.translate('call_from_room',
+                        fallback:
+                            'Our team is on the line whenever you need us.'),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      _launchMiitelCall('');
+                    },
+                  )
+                else
+                  ...List.generate(extensions.length, (index) {
+                    final ext = extensions[index];
+                    final hasCustomSubtitle = ext.subtitle.trim().isNotEmpty;
+                    return Padding(
+                      padding: EdgeInsets.only(top: index == 0 ? 0 : 12),
+                      child: _buildCallTargetOption(
+                        context: sheetContext,
+                        icon: _defaultCallIcon,
+                        accent: const Color(0xFFE63946),
+                        title: ext.title,
+                        // Prefer the hotel's own subtitle; if blank, fall back
+                        // to friendly copy rather than a raw extension number
+                        // which read like a directory listing.
+                        subtitle: hasCustomSubtitle
+                            ? ext.subtitle
+                            : _localizationService.translate(
+                                'call_direct_line_fallback',
+                                fallback: 'We’ll connect you in a moment.'),
+                        onTap: () {
+                          Navigator.pop(sheetContext);
+                          _launchMiitelCall(ext.extension);
+                        },
+                      ),
+                    );
+                  }),
+              ],
             ),
           ),
-        ],
+        );
+      },
+    );
+  }
+
+  Widget _buildCallTargetOption({
+    required BuildContext context,
+    required IconData icon,
+    required Color accent,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Ink(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: accent.withOpacity(0.30),
+              width: 1.2,
+            ),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: accent.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(icon, color: accent, size: 22),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF1A1A2E),
+                      ),
+                    ),
+                    if (subtitle.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.grey[600],
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded,
+                  color: accent.withOpacity(0.7), size: 22),
+            ],
+          ),
+        ),
       ),
     );
   }
 
-  Widget _buildCallOption(
-    BuildContext context, {
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required String extension,
-    required Color color,
-  }) {
-    return InkWell(
-      onTap: () {
-        Navigator.pop(context);
-        _launchMiitelCall(extension);
-      },
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: color.withOpacity(0.1),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: color.withOpacity(0.3),
-            width: 1.5,
-          ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(icon, color: Colors.white, size: 24),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: color,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Colors.grey[600],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Icon(
-              Icons.arrow_forward_ios,
-              size: 16,
-              color: color,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 class _FacilityImageSlider extends StatefulWidget {
