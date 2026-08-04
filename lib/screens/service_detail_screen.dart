@@ -4,6 +4,7 @@ import 'package:gb_hos_cust/components/how_to_order_guide.dart';
 import 'package:gb_hos_cust/services/api_service.dart';
 import 'package:gb_hos_cust/services/localization_service.dart';
 import 'package:gb_hos_cust/services/storage_service.dart';
+import 'package:gb_hos_cust/utils/display_size_helper.dart';
 import 'package:intl/intl.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 
@@ -31,6 +32,9 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
   bool _isGridView = false;
   String _searchQuery = '';
   final _localizationService = LocalizationService();
+  // Loaded at startup; keeps the "How to order" label in step with the hotel's
+  // large-text setting, like the guide it opens.
+  final _displaySize = DisplaySizeHelper();
   // Per-category header widget keys, used to scroll the right section into
   // view when a category chip is tapped (jump-to behaviour while sticky
   // headers track scroll position).
@@ -51,12 +55,12 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
     // Auto-highlight whichever category section is currently in view as the
     // guest scrolls. Cheap O(N) sweep over section header keys; each section
     // header carries a GlobalKey we attached during build.
-    _scrollController.addListener(_updateActiveCategoryOnScroll);
+    _scrollController.addListener(_onScroll);
   }
 
   @override
   void dispose() {
-    _scrollController.removeListener(_updateActiveCategoryOnScroll);
+    _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
@@ -65,6 +69,31 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
   // Tracks the previously-selected index so we only call setState when the
   // active chip actually changes — cheap to call on every scroll tick.
   int _lastActiveCategory = 0;
+
+  // Whether the app bar has shrunk to the toolbar. Once collapsed, the title
+  // slides across to sit beside the back arrow and runs straight under the
+  // "How to order" pill — so the pill gets out of the way.
+  bool _appBarCollapsed = false;
+  // Set while building the app bar, since the expanded height depends on
+  // whether the service has an image. Read only from the scroll listener.
+  double _appBarExpandedHeight = 180;
+
+  void _onScroll() {
+    _updateAppBarCollapsed();
+    _updateActiveCategoryOnScroll();
+  }
+
+  void _updateAppBarCollapsed() {
+    if (!_scrollController.hasClients) return;
+    // A pinned SliverAppBar stops shrinking at kToolbarHeight, so that is the
+    // point past which the title and the pill would share a row. Hiding a few
+    // pixels early means the pill is gone before they actually touch.
+    final collapsed = _scrollController.offset >=
+        (_appBarExpandedHeight - kToolbarHeight - 12);
+    if (collapsed != _appBarCollapsed) {
+      setState(() => _appBarCollapsed = collapsed);
+    }
+  }
 
   void _updateActiveCategoryOnScroll() {
     if (_searchQuery.isNotEmpty || _categoryHeaderKeys.isEmpty) return;
@@ -1058,6 +1087,10 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
     // gradient adds no information and steals real-estate from the menu.
     final hasImage = service.imageUrl.isNotEmpty;
     final expandedHeight = hasImage ? 180.0 : 110.0;
+    // Hand the height to the scroll listener so it knows where "collapsed"
+    // starts. Assigned during build because it depends on the loaded service;
+    // it is only ever read, so it triggers no rebuild of its own.
+    _appBarExpandedHeight = expandedHeight;
     return SliverAppBar(
       expandedHeight: expandedHeight,
       floating: false,
@@ -1080,18 +1113,63 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
         // Always-available way back into the walkthrough. The one-shot sheet
         // covers first-timers; this covers the guest who dismissed it, the
         // second guest sharing the room, and staff explaining it over a call.
+        // Spelled out rather than a "?" icon: a question mark only reads as
+        // help if you already expect help to be there, which is exactly what
+        // the guests who need this did not.
         if (service.allowOrder == 1)
-          Container(
-            margin: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: Colors.black.withOpacity(0.3),
-              shape: BoxShape.circle,
-            ),
-            child: IconButton(
-              icon: const Icon(Icons.help_outline, color: Colors.white),
-              tooltip: _localizationService.translate('how_to_order_title',
-                  fallback: 'How to order'),
-              onPressed: () => HowToOrderGuide.show(context),
+          AnimatedOpacity(
+            opacity: _appBarCollapsed ? 0 : 1,
+            duration: const Duration(milliseconds: 160),
+            // Once faded out it must also stop taking taps, otherwise an
+            // invisible button sits over the collapsed title.
+            child: IgnorePointer(
+              ignoring: _appBarCollapsed,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                child: Material(
+                  // Same green as "Add to Cart" and the order bar. A guest who
+                  // has learnt that green means "this is how you order" reads
+                  // this without being told, and it holds contrast over any
+                  // service photo behind the app bar.
+                  color: const Color(0xFF06A77D),
+                  borderRadius: BorderRadius.circular(20),
+                  child: InkWell(
+                    onTap: () => HowToOrderGuide.show(context),
+                    borderRadius: BorderRadius.circular(20),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.info_outline_rounded,
+                              color: Colors.white,
+                              size: _displaySize.scaleIconSize(15)),
+                          const SizedBox(width: 6),
+                          ConstrainedBox(
+                            // Capped and ellipsised so a long translation
+                            // cannot grow the pill across the whole bar.
+                            constraints: const BoxConstraints(maxWidth: 140),
+                            child: Text(
+                              _localizationService.translate(
+                                  'how_to_order_title',
+                                  fallback: 'How to order'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w700,
+                                fontSize: _displaySize.scaleFontSize(13),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
       ],
